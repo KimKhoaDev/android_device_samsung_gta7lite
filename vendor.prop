@@ -1,0 +1,7 @@
+# gta7lite (SM-T225, LTE) vendor properties
+#
+# Note: ro.carrier=wifi-only and ro.vendor.radio.noril=yes must NOT be set
+# on the LTE variant, otherwise telephony UI and RIL are disabled.
+
+# Default to LTE/WCDMA/GSM auto on SIM slot 1
+ro.telephony.default_network=9,9

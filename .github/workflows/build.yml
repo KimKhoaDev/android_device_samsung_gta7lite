@@ -1,0 +1,210 @@
+name: Build Lunaris AOSP 16.2 (gta7lite)
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_variant:
+        description: "Build variant"
+        type: choice
+        default: "userdebug"
+        options:
+          - userdebug
+          - user
+          - eng
+      with_gms:
+        description: "Include Google Mobile Services (WITH_GMS)"
+        type: boolean
+        default: false
+      build_target:
+        description: "Make target (bacon = full ROM zip)"
+        type: choice
+        default: "bacon"
+        options:
+          - bacon
+          - bootimage
+          - recoveryimage
+      runner_label:
+        description: "Runner label (e.g. ubuntu-24.04, self-hosted, or larger runner)"
+        type: string
+        default: "ubuntu-24.04"
+      upload_release:
+        description: "Upload build artifacts to GitHub Releases"
+        type: boolean
+        default: true
+      release_tag:
+        description: "Custom release tag (optional; auto-generated if empty)"
+        type: string
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Lunaris AOSP 16.2 (${{ inputs.build_target }} / ${{ inputs.build_variant }})
+    runs-on: ${{ inputs.runner_label || 'ubuntu-24.04' }}
+    timeout-minutes: 360
+
+    steps:
+      - name: Checkout device tree
+        uses: actions/checkout@v4
+        with:
+          path: device_repo
+
+      - name: Free disk space on GitHub-hosted runner
+        if: ${{ (inputs.runner_label || 'ubuntu-24.04') == 'ubuntu-24.04' }}
+        uses: jlumbroso/free-disk-space@main
+        with:
+          tool-cache: true
+          android: true
+          dotnet: true
+          haskell: true
+          large-packages: true
+          docker-images: true
+          swap-storage: false
+
+      - name: Check host resources & configure swap
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "=== CPU & Memory ==="
+          nproc
+          free -h
+          echo "=== Disk Space ==="
+          df -h
+
+          TOTAL_RAM_GB=$(awk '/MemTotal/ {printf "%d", $2/1024/1024}' /proc/meminfo)
+          FREE_DISK_GB=$(df -BG --output=avail / | tail -n1 | tr -dc '0-9')
+          echo "Detected RAM: ${TOTAL_RAM_GB}G, Free Disk: ${FREE_DISK_GB}G"
+
+          if [ "${TOTAL_RAM_GB}" -lt 32 ] && [ "${FREE_DISK_GB}" -ge 24 ] && [ ! -f /swapfile_aosp ]; then
+            SWAP_GB=16
+            if [ "${FREE_DISK_GB}" -lt 60 ]; then
+              SWAP_GB=8
+            fi
+            echo "Creating ${SWAP_GB}G swapfile for Soong/R8..."
+            sudo fallocate -l "${SWAP_GB}G" /swapfile_aosp || sudo dd if=/dev/zero of=/swapfile_aosp bs=1M count=$((SWAP_GB * 1024))
+            sudo chmod 600 /swapfile_aosp
+            sudo mkswap /swapfile_aosp
+            sudo swapon /swapfile_aosp
+            free -h
+          fi
+
+      - name: Install Android build dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            bc bison build-essential ccache curl flex g++-multilib gcc-multilib \
+            git git-lfs gnupg gperf imagemagick lib32ncurses-dev lib32readline-dev \
+            lib32z1-dev libelf-dev liblz4-tool libncurses6 libncurses-dev \
+            libsdl1.2-dev libssl-dev libxml2 libxml2-utils lzop pngcrush rsync \
+            schedtool squashfs-tools xsltproc zip zlib1g-dev python3 python-is-python3 \
+            ca-certificates
+
+          mkdir -p "${HOME}/bin"
+          curl -fsSL https://storage.googleapis.com/git-repo-downloads/repo -o "${HOME}/bin/repo"
+          chmod a+x "${HOME}/bin/repo"
+          echo "${HOME}/bin" >> "${GITHUB_PATH}"
+
+          git lfs install
+          git config --global user.name "Lunaris CI Builder"
+          git config --global user.email "ci@lunaris-aosp.local"
+          git config --global color.ui false
+
+      - name: Initialize & sync Lunaris AOSP 16.2 sources
+        shell: bash
+        run: |
+          set -euo pipefail
+          BUILD_ROOT="${{ github.workspace }}/lunaris"
+          mkdir -p "${BUILD_ROOT}/.repo/local_manifests"
+          cp "${{ github.workspace }}/device_repo/local_manifests/gta7lite.xml" \
+             "${BUILD_ROOT}/.repo/local_manifests/gta7lite.xml"
+
+          cd "${BUILD_ROOT}"
+          repo init --no-repo-verify -u https://github.com/Lunaris-AOSP/android.git -b 16.2 --git-lfs --depth=1
+
+          JOBS="$(nproc)"
+          if [ "${JOBS}" -gt 8 ]; then JOBS=8; fi
+          repo sync -c --no-clone-bundle --no-tags --optimized-fetch --prune --force-sync -j"${JOBS}" || \
+            repo sync -c --no-clone-bundle --no-tags --optimized-fetch --prune --force-sync -j4
+
+          # Overlay exact checked-out commit of device/samsung/gta7lite
+          rm -rf "${BUILD_ROOT}/device/samsung/gta7lite"
+          cp -a "${{ github.workspace }}/device_repo" "${BUILD_ROOT}/device/samsung/gta7lite"
+          df -h
+
+      - name: Configure ccache & build Lunaris AOSP 16.2
+        shell: bash
+        env:
+          WITH_GMS: ${{ inputs.with_gms }}
+          BUILD_VARIANT: ${{ inputs.build_variant }}
+          BUILD_TARGET: ${{ inputs.build_target }}
+          USE_CCACHE: "1"
+          CCACHE_EXEC: "/usr/bin/ccache"
+          CCACHE_COMPRESS: "1"
+        run: |
+          set -euo pipefail
+          BUILD_ROOT="${{ github.workspace }}/lunaris"
+          export CCACHE_DIR="${BUILD_ROOT}/.ccache"
+          mkdir -p "${CCACHE_DIR}"
+          ccache -M 20G
+
+          cd "${BUILD_ROOT}"
+          set +u
+          source build/envsetup.sh
+          breakfast gta7lite "${BUILD_VARIANT}"
+          mka "${BUILD_TARGET}"
+          set -u
+
+          ccache -s || true
+
+      - name: Collect build artifacts
+        id: collect
+        shell: bash
+        run: |
+          set -euo pipefail
+          OUT_DIR="${{ github.workspace }}/lunaris/out/target/product/gta7lite"
+          DIST_DIR="${{ github.workspace }}/dist"
+          mkdir -p "${DIST_DIR}"
+
+          for pattern in "Lunaris-AOSP-*.zip" "boot.img" "dtbo.img" "recovery.img" "vbmeta.img"; do
+            for f in "${OUT_DIR}"/${pattern}; do
+              if [ -f "${f}" ]; then
+                cp -v "${f}" "${DIST_DIR}/"
+              fi
+            done
+          done
+
+          cd "${DIST_DIR}"
+          sha256sum * > SHA256SUMS.txt
+          ls -lh "${DIST_DIR}"
+
+          TAG="${{ inputs.release_tag }}"
+          if [ -z "${TAG}" ]; then
+            VARIANT_TAG="vanilla"
+            if [ "${{ inputs.with_gms }}" = "true" ]; then
+              VARIANT_TAG="gms"
+            fi
+            TAG="lunaris-16.2-gta7lite-${VARIANT_TAG}-$(date -u +%Y%m%d-%H%M)"
+          fi
+          echo "tag=${TAG}" >> "${GITHUB_OUTPUT}"
+
+      - name: Publish GitHub Release
+        if: ${{ inputs.upload_release }}
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.collect.outputs.tag }}
+          name: "Lunaris AOSP 16.2 — Galaxy Tab A7 Lite LTE (SM-T225 / gta7lite)"
+          prerelease: true
+          generate_release_notes: true
+          body: |
+            ### Lunaris AOSP 16.2 (Android 16 QPR2) for Samsung Galaxy Tab A7 Lite LTE (`SM-T225` / `gta7lite`)
+
+            - **Build Variant:** `${{ inputs.build_variant }}`
+            - **GMS:** `${{ inputs.with_gms }}`
+            - **Target:** `${{ inputs.build_target }}`
+            - **Optimizations:** Tablet UX (`common_full_tablet.mk`, 4-way rotation, split-screen & freeform), `kawase_darkmoon` GPU blur, `TARGET_OPTIMIZED_DEXOPT`, `SURFACE_FLINGER_BOOST`, 3 GB RAM + 2 GB LZ4 ZRAM + PSI LMKD tuning, PowerVR GE8320 SkiaGL threaded rendering, and LTE RIL (`@1.5::IRadio` + `Lf/Lt/W/G`).
+          files: |
+            ${{ github.workspace }}/dist/*

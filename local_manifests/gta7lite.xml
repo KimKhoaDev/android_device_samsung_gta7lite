@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<manifest>
+    <!-- Lunaris AOSP 16.2 (Android 16 QPR2) local manifest for Samsung Galaxy Tab A7 Lite LTE (SM-T225 / gta7lite) -->
+
+    <!-- Device & common trees (adapted for Lunaris 16.2 + LTE + Tablet UX & performance) -->
+    <project path="device/samsung/gta7lite" name="KimKhoaDev/android_device_samsung_gta7lite" remote="github" revision="16.2" />
+    <project path="device/samsung/mt6765-common" name="KimKhoaDev/android_device_samsung_mt6765-common" remote="github" revision="16.2" />
+
+    <!-- MediaTek hardware (LineageOS 23.2 base + lib_driver_cmd_mt66xx for MT6631 Wi-Fi) -->
+    <project path="hardware/mediatek" name="KimKhoaDev/android_hardware_mediatek" remote="github" revision="16.2" />
+
+    <!-- Kernel (Android 16 / lineage-23.0 branch with CONFIG_XFRM_MIGRATE & DrvGen fixes) -->
+    <project path="kernel/samsung/mt6765" name="gta7lite/android_kernel_samsung_mt6765" remote="github" revision="lineage-23.0" clone-depth="1" />
+
+    <!-- Proprietary vendor blobs -->
+    <project path="vendor/samsung/mt6765-common" name="gta7lite/proprietary_vendor_samsung_mt6765-common" remote="github" revision="lineage-22.2" clone-depth="1" />
+    <project path="vendor/samsung/gta7litewifi" name="gta7lite/proprietary_vendor_samsung_gta7litewifi" remote="github" revision="lineage-22.2" clone-depth="1" />
+
+    <!-- Samsung hardware & MediaTek vendor SEPolicy (Android 16 QPR2 / lineage-23.2) -->
+    <project path="hardware/samsung" name="LineageOS/android_hardware_samsung" remote="github" revision="lineage-23.2" clone-depth="1" />
+    <project path="device/mediatek/sepolicy_vndr" name="LineageOS/android_device_mediatek_sepolicy_vndr" remote="github" revision="lineage-23.2" clone-depth="1" />
+</manifest>

@@ -1,0 +1,68 @@
+name: Validate Device Tree & Manifest
+
+on:
+  push:
+    branches: ["16.2"]
+  pull_request:
+    branches: ["16.2"]
+  workflow_dispatch:
+
+jobs:
+  validate:
+    name: Validate XML, JSON, Makefiles & Manifest Reachability
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Validate XML & JSON files
+        run: |
+          python3 - <<'EOF'
+          import glob, json, sys, xml.etree.ElementTree as ET
+
+          xml_files = glob.glob("local_manifests/*.xml") + glob.glob("overlay/**/*.xml", recursive=True)
+          assert xml_files, "No XML files found"
+          for path in sorted(xml_files):
+              ET.parse(path)
+              print(f"OK XML: {path}")
+
+          with open("lineage.dependencies", "r", encoding="utf-8") as f:
+              deps = json.load(f)
+          assert isinstance(deps, list) and len(deps) >= 2
+          print(f"OK JSON: lineage.dependencies ({len(deps)} entries)")
+          EOF
+
+      - name: Verify LTE & Lunaris 16.2 tablet configuration
+        run: |
+          set -euo pipefail
+          grep -q 'vendor/lineage/config/common_full_tablet.mk' lineage_gta7lite.mk
+          grep -q 'TARGET_ENABLE_BLUR := true' lineage_gta7lite.mk
+          grep -q 'TARGET_LOW_END_BLUR := true' lineage_gta7lite.mk
+          grep -q 'TARGET_OPTIMIZED_DEXOPT := true' lineage_gta7lite.mk
+          grep -q 'SURFACE_FLINGER_BOOST := true' lineage_gta7lite.mk
+          grep -q 'TARGET_IS_WIFI-ONLY := false' device.mk
+          grep -q 'TARGET_KERNEL_CONFIG := gta7lite_defconfig' BoardConfig.mk
+          ! grep -Eq '^[[:space:]]*ro\.carrier=wifi-only' vendor.prop
+          ! grep -Eq '^[[:space:]]*ro\.vendor\.radio\.noril=yes' vendor.prop
+          echo "All LTE and Lunaris 16.2 tablet config assertions passed!"
+
+      - name: Verify all local_manifests repositories & branches exist
+        run: |
+          python3 - <<'EOF'
+          import subprocess, sys, xml.etree.ElementTree as ET
+
+          tree = ET.parse("local_manifests/gta7lite.xml")
+          root = tree.getroot()
+          for proj in root.findall("project"):
+              name = proj.attrib["name"]
+              rev = proj.attrib["revision"]
+              url = f"https://github.com/{name}.git"
+              res = subprocess.run(
+                  ["git", "ls-remote", "--heads", "--tags", url, rev],
+                  capture_output=True, text=True, check=False
+              )
+              if res.returncode != 0 or not res.stdout.strip():
+                  print(f"FAIL: {url} @ {rev} not reachable!\n{res.stderr}", file=sys.stderr)
+                  sys.exit(1)
+              print(f"OK REMOTE: {name} @ {rev}")
+          EOF
