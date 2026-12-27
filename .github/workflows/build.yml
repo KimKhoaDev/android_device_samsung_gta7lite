@@ -11,10 +11,6 @@ on:
           - userdebug
           - user
           - eng
-      with_gms:
-        description: "Include Google Mobile Services (WITH_GMS)"
-        type: boolean
-        default: false
       build_target:
         description: "Make target (bacon = full ROM zip)"
         type: choice
@@ -32,7 +28,7 @@ on:
         type: boolean
         default: true
       release_tag:
-        description: "Custom release tag (optional; auto-generated if empty)"
+        description: "Custom release tag (optional; auto-generated with 'vanilla' if empty)"
         type: string
         default: ""
 
@@ -41,7 +37,7 @@ permissions:
 
 jobs:
   build:
-    name: Lunaris AOSP 16.2 (${{ inputs.build_target }} / ${{ inputs.build_variant }})
+    name: Lunaris AOSP 16.2 Vanilla (${{ inputs.build_target }} / ${{ inputs.build_variant }})
     runs-on: ${{ inputs.runner_label || 'ubuntu-24.04' }}
     timeout-minutes: 360
 
@@ -130,41 +126,55 @@ jobs:
           repo sync -c --no-clone-bundle --no-tags --optimized-fetch --prune --force-sync -j"${JOBS}" || \
             repo sync -c --no-clone-bundle --no-tags --optimized-fetch --prune --force-sync -j4
 
+          repo forall -c 'git lfs pull' || true
+
           # Overlay exact checked-out commit of device/samsung/gta7lite
           rm -rf "${BUILD_ROOT}/device/samsung/gta7lite"
           cp -a "${{ github.workspace }}/device_repo" "${BUILD_ROOT}/device/samsung/gta7lite"
           df -h
 
-      - name: Configure ccache & build Lunaris AOSP 16.2
+      - name: Configure ccache & build Lunaris AOSP 16.2 (Vanilla)
         shell: bash
         env:
-          WITH_GMS: ${{ inputs.with_gms }}
+          WITH_GMS: "false"
           BUILD_VARIANT: ${{ inputs.build_variant }}
           BUILD_TARGET: ${{ inputs.build_target }}
-          USE_CCACHE: "1"
           CCACHE_EXEC: "/usr/bin/ccache"
           CCACHE_COMPRESS: "1"
         run: |
           set -euo pipefail
           BUILD_ROOT="${{ github.workspace }}/lunaris"
-          export CCACHE_DIR="${BUILD_ROOT}/.ccache"
-          mkdir -p "${CCACHE_DIR}"
-          ccache -M 20G
+          FREE_DISK_GB=$(df -BG --output=avail "${BUILD_ROOT}" | tail -n1 | tr -dc '0-9')
+          echo "Free disk before build: ${FREE_DISK_GB}G"
+
+          if [ "${FREE_DISK_GB}" -ge 250 ]; then
+            export USE_CCACHE=1
+            export CCACHE_DIR="${BUILD_ROOT}/.ccache"
+            mkdir -p "${CCACHE_DIR}"
+            ccache -M 20G
+            echo "ccache enabled (20G)"
+          else
+            export USE_CCACHE=0
+            echo "ccache disabled (free disk ${FREE_DISK_GB}G < 250G)"
+          fi
 
           cd "${BUILD_ROOT}"
           set +u
           source build/envsetup.sh
-          breakfast gta7lite "${BUILD_VARIANT}"
+          lunch "lineage_gta7lite-bp4a-${BUILD_VARIANT}"
           mka "${BUILD_TARGET}"
           set -u
 
-          ccache -s || true
+          if [ "${USE_CCACHE}" = "1" ]; then
+            ccache -s || true
+          fi
 
       - name: Collect build artifacts
         id: collect
         shell: bash
         run: |
           set -euo pipefail
+          shopt -s nullglob
           OUT_DIR="${{ github.workspace }}/lunaris/out/target/product/gta7lite"
           DIST_DIR="${{ github.workspace }}/dist"
           mkdir -p "${DIST_DIR}"
@@ -178,16 +188,18 @@ jobs:
           done
 
           cd "${DIST_DIR}"
-          sha256sum * > SHA256SUMS.txt
+          files=(*)
+          if [ "${#files[@]}" -eq 0 ]; then
+            echo "ERROR: No build artifacts matched in ${OUT_DIR}" >&2
+            exit 1
+          fi
+
+          sha256sum "${files[@]}" > SHA256SUMS.txt
           ls -lh "${DIST_DIR}"
 
           TAG="${{ inputs.release_tag }}"
           if [ -z "${TAG}" ]; then
-            VARIANT_TAG="vanilla"
-            if [ "${{ inputs.with_gms }}" = "true" ]; then
-              VARIANT_TAG="gms"
-            fi
-            TAG="lunaris-16.2-gta7lite-${VARIANT_TAG}-$(date -u +%Y%m%d-%H%M)"
+            TAG="lunaris-16.2-gta7lite-vanilla-$(date -u +%Y%m%d-%H%M)"
           fi
           echo "tag=${TAG}" >> "${GITHUB_OUTPUT}"
 
@@ -196,14 +208,14 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.collect.outputs.tag }}
-          name: "Lunaris AOSP 16.2 — Galaxy Tab A7 Lite LTE (SM-T225 / gta7lite)"
+          name: "Lunaris AOSP 16.2 Vanilla — Galaxy Tab A7 Lite LTE (SM-T225 / gta7lite)"
           prerelease: true
           generate_release_notes: true
           body: |
-            ### Lunaris AOSP 16.2 (Android 16 QPR2) for Samsung Galaxy Tab A7 Lite LTE (`SM-T225` / `gta7lite`)
+            ### Lunaris AOSP 16.2 Vanilla (Android 16 QPR2) for Samsung Galaxy Tab A7 Lite LTE (`SM-T225` / `gta7lite`)
 
             - **Build Variant:** `${{ inputs.build_variant }}`
-            - **GMS:** `${{ inputs.with_gms }}`
+            - **Package Type:** `Vanilla` (`WITH_GMS=false`)
             - **Target:** `${{ inputs.build_target }}`
             - **Optimizations:** Tablet UX (`common_full_tablet.mk`, 4-way rotation, split-screen & freeform), `kawase_darkmoon` GPU blur, `TARGET_OPTIMIZED_DEXOPT`, `SURFACE_FLINGER_BOOST`, 3 GB RAM + 2 GB LZ4 ZRAM + PSI LMKD tuning, PowerVR GE8320 SkiaGL threaded rendering, and LTE RIL (`@1.5::IRadio` + `Lf/Lt/W/G`).
           files: |
